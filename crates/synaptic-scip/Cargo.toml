@@ -1,0 +1,20 @@
+[package]
+name = "synaptic-scip"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "SCIP semantic enrichment for Synaptic — type-resolved edges via Sourcegraph Code Intelligence Protocol."
+
+[dependencies]
+synaptic-core = { workspace = true }
+synaptic-graph = { workspace = true }
+scip = "0.8"
+protobuf = "3"
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

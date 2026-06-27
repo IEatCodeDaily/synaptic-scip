@@ -43,6 +43,7 @@ synaptic-sandbox = { path = "crates/synaptic-sandbox" }
 synaptic-eval = { path = "crates/synaptic-eval" }
 synaptic-sqlaudit = { path = "crates/synaptic-sqlaudit" }
 synaptic-upgrade = { path = "crates/synaptic-upgrade" }
+synaptic-scip = { path = "crates/synaptic-scip" }
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 rayon = "1"

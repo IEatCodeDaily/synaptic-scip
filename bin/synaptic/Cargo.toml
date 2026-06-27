@@ -35,6 +35,8 @@ push = ["synaptic-output/push"]
 cache-binary = ["synaptic-extract/cache-binary"]
 # Live database EXPLAIN for `sql audit --explain` (sqlx; off by default).
 live-explain = ["synaptic-sqlaudit/live-explain"]
+# SCIP semantic enrichment for `extract --scip` (scip crate; off by default).
+scip = ["dep:synaptic-scip"]
 
 [dependencies]
 synaptic-core = { workspace = true }
@@ -60,6 +62,7 @@ synaptic-sandbox = { workspace = true }
 synaptic-eval = { workspace = true }
 synaptic-sqlaudit = { workspace = true }
 synaptic-upgrade = { workspace = true }
+synaptic-scip = { workspace = true, optional = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 rayon = { workspace = true }

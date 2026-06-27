@@ -33,6 +33,7 @@ pub(crate) fn run_extract(
     wiki: bool,
     semantic: bool,
     no_columns: bool,
+    #[cfg(feature = "scip")] scip: bool,
 ) -> Result<()> {
     // Process-wide SQL extraction switch; set before any file is extracted.
     if no_columns {
@@ -246,6 +247,40 @@ pub(crate) fn run_extract(
         edges2.extend(resolved);
         kg = build_from_parts(nodes2, edges2, vec![], &opts);
         println!("Resolved {n} cross-file call edge(s)");
+    }
+
+    // SCIP semantic enrichment: run language-specific indexers, then upgrade
+    // structural edges to type-resolved and add new resolved_calls/usage edges.
+    #[cfg(feature = "scip")]
+    if scip {
+        let config = synaptic_scip::IndexerConfig {
+            root: root.clone(),
+            output_dir: root.join(".scip"),
+            run: true,
+        };
+        match synaptic_scip::run_indexers(&config) {
+            Ok(indexes) if !indexes.is_empty() => {
+                let total_docs: usize = indexes.iter().map(|i| i.documents.len()).sum();
+                let mut total_result = synaptic_scip::ScipEnrichmentResult::default();
+                for idx in &indexes {
+                    let r = synaptic_scip::enrich_graph(&mut kg, idx);
+                    total_result.edges_added += r.edges_added;
+                    total_result.edges_upgraded += r.edges_upgraded;
+                    total_result.symbols_matched += r.symbols_matched;
+                    total_result.symbols_unmatched += r.symbols_unmatched;
+                }
+                println!(
+                    "SCIP enrichment: {total_docs} doc(s), {} symbol(s) matched, +{} edge(s), {} upgraded",
+                    total_result.symbols_matched, total_result.edges_added, total_result.edges_upgraded
+                );
+            }
+            Ok(_) => {
+                eprintln!("note: --scip set but no SCIP indexes produced; install indexers (scip-python, scip-typescript, etc.)");
+            }
+            Err(e) => {
+                eprintln!("note: SCIP enrichment failed: {e}");
+            }
+        }
     }
 
     // Cross-language: retarget subprocess command stubs to a matching in-repo file

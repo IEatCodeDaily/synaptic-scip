@@ -68,7 +68,14 @@ fn run() -> Result<()> {
             wiki,
             semantic,
             no_columns,
-        } => run_extract(&path, directed, obsidian, wiki, semantic, no_columns),
+            #[cfg(feature = "scip")]
+            scip,
+        } => {
+            #[cfg(feature = "scip")]
+            { run_extract(&path, directed, obsidian, wiki, semantic, no_columns, scip) }
+            #[cfg(not(feature = "scip"))]
+            { run_extract(&path, directed, obsidian, wiki, semantic, no_columns) }
+        }
         Cmd::Query {
             text,
             graph,

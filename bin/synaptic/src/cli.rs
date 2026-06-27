@@ -39,6 +39,12 @@ pub(crate) enum Cmd {
         /// schemas, at the cost of column-level SQL audit rules.
         #[arg(long)]
         no_columns: bool,
+        /// Run SCIP semantic enrichment after extraction. Discovers and runs
+        /// language-specific SCIP indexers (scip-python, scip-typescript, etc.)
+        /// to add type-resolved edges. Indexers must be installed on PATH.
+        #[cfg(feature = "scip")]
+        #[arg(long)]
+        scip: bool,
     },
     /// Re-emit an output format from an existing graph.json — no re-extraction —
     /// or push the graph live to a database. Formats: json, html, svg, graphml,
