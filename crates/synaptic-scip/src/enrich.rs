@@ -141,8 +141,10 @@ pub fn enrich_from_index(
                 } else if rel.is_type_definition {
                     ("type_of", "SCIP: type definition")
                 } else if rel.is_reference {
-                    // Skip references here — they're handled by Phase 1 occurrences.
-                    continue;
+                    // scip-typescript expresses cross-file calls as reference
+                    // relationships rather than Reference-role occurrences.
+                    // Emit resolved_calls edges for these.
+                    ("resolved_calls", "SCIP: resolved call (relationship)")
                 } else {
                     continue;
                 };

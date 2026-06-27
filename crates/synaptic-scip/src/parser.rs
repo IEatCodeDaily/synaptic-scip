@@ -176,31 +176,40 @@ fn extract_display_name_from_symbol(symbol: &str) -> String {
         // attached to the method. Extract the method name before the first `(`.
         if let Some(paren_pos) = part.find('(') {
             let before_paren = &part[..paren_pos];
-            // Strip suffix markers and extract path component.
-            let name = before_paren
-                .trim_end_matches('.')
-                .trim_end_matches(':')
-                .trim_end_matches('#');
-            let name = name.rsplit('/').next().unwrap_or(name);
+            let name = extract_name_component(before_paren);
             if !name.is_empty() {
                 return name.to_string();
             }
         }
 
-        // No parens — strip suffix markers from the whole token.
-        let name = part
-            .trim_end_matches('.')
-            .trim_end_matches(':')
-            .trim_end_matches('#')
-            .trim_end_matches("()");
-        let name = name.rsplit('/').next().unwrap_or(name);
-
+        // No parens — extract the name component directly.
+        let name = extract_name_component(part);
         if !name.is_empty() {
             return name.to_string();
         }
     }
 
     String::new()
+}
+
+/// Extract the human-readable name from a descriptor token.
+///
+/// Handles all SCIP descriptor formats across indexers:
+/// - Python: `auth/login().` → `login` (strip `.`, split `/`)
+/// - TypeScript: `User#greet` → `greet` (split `#`, take last)
+/// - TypeScript constructor: `User#\`<constructor>\`` → ``<constructor>``
+/// - Go/Java: `MyClass.myMethod().` → `myMethod` (split `.`, take last)
+fn extract_name_component(token: &str) -> &str {
+    // Strip trailing suffix markers: `.`, `:`, `#`, `()`.
+    let s = token
+        .trim_end_matches('.')
+        .trim_end_matches(':')
+        .trim_end_matches('#')
+        .trim_end_matches("()");
+
+    // Split on all common separator chars and take the last component.
+    // This handles `User#greet`, `auth/login`, `MyClass.myMethod`.
+    s.rsplit(['/', '#', '.']).next().unwrap_or(s)
 }
 
 fn convert_occurrence(o: &Occurrence) -> ScipOccurrence {
@@ -241,9 +250,11 @@ fn convert_occurrence(o: &Occurrence) -> ScipOccurrence {
 ///
 /// SCIP stores roles as a bitset: Definition=1, Import=2, WriteAccess=4,
 /// ReadAccess=8, Generated=16, Test=32, ForwardDefinition=64.
+///
+/// Note: scip-typescript emits cross-file reference occurrences with role=0
+/// (no bits set). Since an occurrence that is not a definition is by definition
+/// a reference, we treat role=0 as Reference rather than Other.
 fn symbol_role_from_bits(roles: i32) -> ScipSymbolRole {
-    // SCIP SymbolRole bit values: Definition=1, Import=2, WriteAccess=4,
-    // ReadAccess=8, Generated=16, Test=32, ForwardDefinition=64.
     const DEFINITION: i32 = 1;
     const IMPORT: i32 = 2;
     const WRITE_ACCESS: i32 = 4;
@@ -255,7 +266,14 @@ fn symbol_role_from_bits(roles: i32) -> ScipSymbolRole {
         ScipSymbolRole::Import
     } else if roles & (WRITE_ACCESS | READ_ACCESS) != 0 {
         ScipSymbolRole::Reference
+    } else if roles == 0 {
+        // Role=0 means no bits are set. scip-typescript uses this for plain
+        // references. Treat as Reference — if it were a definition, the
+        // Definition bit would be set.
+        ScipSymbolRole::Reference
     } else {
+        // Other bits (Generated, Test, ForwardDefinition) without an
+        // explicit access role.
         ScipSymbolRole::Other
     }
 }
@@ -285,8 +303,16 @@ mod tests {
     }
 
     #[test]
-    fn symbol_role_zero_is_other() {
-        assert_eq!(symbol_role_from_bits(0), ScipSymbolRole::Other);
+    fn symbol_role_zero_is_reference() {
+        // scip-typescript emits cross-file references with role=0 (no bits).
+        // Since it's not a definition, it must be a reference.
+        assert_eq!(symbol_role_from_bits(0), ScipSymbolRole::Reference);
+    }
+
+    #[test]
+    fn symbol_role_forward_definition_is_other() {
+        // ForwardDefinition (64) without explicit access role → Other.
+        assert_eq!(symbol_role_from_bits(64), ScipSymbolRole::Other);
     }
 
     #[test]
@@ -365,6 +391,28 @@ mod tests {
         assert_eq!(
             extract_display_name_from_symbol("scip-python python fixture abc utils/helper()."),
             "helper"
+        );
+    }
+
+    #[test]
+    fn extract_display_name_from_typescript_symbols() {
+        // TypeScript uses `#` for class members, `.` for namespaces.
+        assert_eq!(
+            extract_display_name_from_symbol("scip-typescript npm . . path/ User#greet"),
+            "greet"
+        );
+        assert_eq!(
+            extract_display_name_from_symbol("scip-typescript npm . . path/ User#format()."),
+            "format"
+        );
+        assert_eq!(
+            extract_display_name_from_symbol("scip-typescript npm . . path/ UserService#add()."),
+            "add"
+        );
+        // Interface properties: `IUser#id` → `id`
+        assert_eq!(
+            extract_display_name_from_symbol("scip-typescript npm . . path/ IUser#id."),
+            "id"
         );
     }
 

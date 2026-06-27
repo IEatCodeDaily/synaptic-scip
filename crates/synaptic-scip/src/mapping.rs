@@ -123,6 +123,29 @@ pub fn build_symbol_map(kg: &KnowledgeGraph, index: &ScipIndex) -> SymbolMap {
         }
     }
 
+    // Second pass: resolve symbols defined in OTHER documents that are referenced
+    // by relationships. These cross-file symbols won't be in this document's
+    // symbol list, so the first pass misses them.
+    for doc in &index.documents {
+        for sym in &doc.symbols {
+            // If this symbol is already mapped, skip.
+            if by_symbol.contains_key(&sym.symbol) {
+                continue;
+            }
+            // Try to resolve this symbol's display_name against the graph
+            // using global label match.
+            if sym.display_name.is_empty() {
+                continue;
+            }
+            let label_lower = normalize_label_for_match(&sym.display_name);
+            if let Some(candidates) = global_labels.get(&label_lower) {
+                if candidates.len() == 1 {
+                    by_symbol.insert(sym.symbol.clone(), candidates[0].clone());
+                }
+            }
+        }
+    }
+
     SymbolMap {
         by_symbol,
         unmatched,

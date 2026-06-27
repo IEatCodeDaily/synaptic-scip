@@ -206,3 +206,204 @@ mod enrich_real_scip {
         );
     }
 }
+
+/// TypeScript integration tests — verify the pipeline works with scip-typescript,
+/// which uses a different symbol descriptor format (`#` for class members,
+/// `.` for namespaces) than scip-python (`/` for module paths).
+mod typescript_scip {
+    use super::fixture_path;
+    use synaptic_core::{Edge, FileType, Node, NodeId};
+    use synaptic_graph::{build_from_parts, BuildOptions, KnowledgeGraph};
+    use synaptic_scip::{enrich_graph, parse_scip_file};
+
+    fn build_ts_fixture_graph() -> KnowledgeGraph {
+        let make_class = |id: &str, label: &str, file: &str| {
+            let mut n = Node {
+                id: NodeId(id.into()),
+                label: label.into(),
+                file_type: FileType::Code,
+                source_file: file.into(),
+                source_location: Some("L5".into()),
+                community: None,
+                repo: None,
+                extra: serde_json::Map::new(),
+            };
+            n.set_kind(synaptic_core::NodeKind::Class);
+            n
+        };
+        let make_method = |id: &str, label: &str, file: &str| {
+            let mut n = Node {
+                id: NodeId(id.into()),
+                label: label.into(),
+                file_type: FileType::Code,
+                source_file: file.into(),
+                source_location: Some("L10".into()),
+                community: None,
+                repo: None,
+                extra: serde_json::Map::new(),
+            };
+            n.set_kind(synaptic_core::NodeKind::Method);
+            n
+        };
+
+        let nodes = vec![
+            make_class("User", "User", "user.ts"),
+            make_method("User_greet", "greet", "user.ts"),
+            make_method("User_format", "format", "user.ts"),
+            make_class("UserService", "UserService", "service.ts"),
+            make_method("UserService_add", "add", "service.ts"),
+            make_method("UserService_greetFirst", "greetFirst", "service.ts"),
+        ];
+
+        // UserService.add() calls new User() (cross-file, INFERRED)
+        use serde_json::Map;
+        let edges = vec![Edge {
+            source: NodeId("UserService_add".into()),
+            target: NodeId("User".into()),
+            relation: "calls".into(),
+            confidence: synaptic_core::Confidence::Inferred,
+            confidence_score: Some(0.7),
+            source_file: "service.ts".into(),
+            source_location: Some("L10".into()),
+            weight: 1.0,
+            context: None,
+            cross_repo: false,
+            extra: Map::new(),
+        }];
+
+        build_from_parts(nodes, edges, vec![], &BuildOptions::default())
+    }
+
+    #[test]
+    fn parses_real_scip_typescript_index() {
+        let path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&path).expect("should parse real TS .scip file");
+        assert!(
+            !index.documents.is_empty(),
+            "should have at least one document"
+        );
+
+        // scip-typescript indexes user.ts and service.ts.
+        let paths: Vec<&str> = index
+            .documents
+            .iter()
+            .map(|d| d.relative_path.as_str())
+            .collect();
+        assert!(
+            paths.iter().any(|p| p.ends_with("user.ts")),
+            "should contain user.ts, got: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("service.ts")),
+            "should contain service.ts, got: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn ts_index_has_definitions_and_references() {
+        let path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&path).expect("parse");
+
+        let has_def = index.documents.iter().any(|d| {
+            d.occurrences
+                .iter()
+                .any(|o| o.role == synaptic_scip::ScipSymbolRole::Definition)
+        });
+        assert!(has_def, "TS index should have definition occurrences");
+
+        // scip-typescript expresses cross-file calls via SymbolRelationships
+        // rather than Reference-role occurrences. Verify relationships exist.
+        let has_relationship = index
+            .documents
+            .iter()
+            .flat_map(|d| d.symbols.iter())
+            .any(|s| !s.relationships.is_empty());
+        assert!(
+            has_relationship,
+            "TS index should have symbol relationships (cross-file calls)"
+        );
+    }
+
+    #[test]
+    fn ts_display_names_extracted_from_symbol_strings() {
+        let path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&path).expect("parse");
+
+        // scip-typescript populates display_name for most symbols, but the
+        // critical path (class members) should have usable names.
+        let all_names: Vec<&str> = index
+            .documents
+            .iter()
+            .flat_map(|d| d.symbols.iter())
+            .map(|s| s.display_name.as_str())
+            .collect();
+        let has_greet = all_names.iter().any(|n| n == &"greet");
+        assert!(
+            has_greet,
+            "should extract 'greet' from TS symbol strings, got: {all_names:?}"
+        );
+    }
+
+    #[test]
+    fn ts_enriches_graph_with_cross_file_resolution() {
+        let mut kg = build_ts_fixture_graph();
+        let scip_path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&scip_path).expect("parse");
+
+        let result = enrich_graph(&mut kg, &index);
+
+        // scip-typescript provides precise cross-file resolution: service.ts
+        // calls User constructor and greet(). SCIP should resolve these.
+        let total_changes = result.edges_added + result.edges_upgraded;
+        assert!(
+            total_changes > 0 || result.symbols_matched > 0,
+            "TS enrichment should produce some effect. Result: {result:?}"
+        );
+
+        // Any SCIP-resolved edges must be EXTRACTED confidence.
+        let scip_edges: Vec<_> = kg
+            .edges()
+            .filter(|e| e.extra.get("scip_resolved").is_some())
+            .collect();
+        assert!(
+            !scip_edges.is_empty(),
+            "should have at least one scip_resolved edge. matched={}, unmatched={}, added={}, upgraded={}",
+            result.symbols_matched,
+            result.symbols_unmatched,
+            result.edges_added,
+            result.edges_upgraded
+        );
+        for e in &scip_edges {
+            assert_eq!(
+                e.confidence,
+                synaptic_core::Confidence::Extracted,
+                "scip_resolved edge should be EXTRACTED: {:?}",
+                e
+            );
+        }
+    }
+
+    #[test]
+    fn ts_enrich_preserves_node_count() {
+        let mut kg = build_ts_fixture_graph();
+        let before = kg.node_count();
+        let scip_path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&scip_path).expect("parse");
+        enrich_graph(&mut kg, &index);
+        assert_eq!(kg.node_count(), before, "node count should not change");
+    }
+
+    #[test]
+    fn ts_enrich_does_not_lose_existing_edges() {
+        let mut kg = build_ts_fixture_graph();
+        let before = kg.edge_count();
+        let scip_path = fixture_path("ts_fixture.scip");
+        let index = parse_scip_file(&scip_path).expect("parse");
+        enrich_graph(&mut kg, &index);
+        assert!(
+            kg.edge_count() >= before,
+            "edges should not decrease: before={before}, after={}",
+            kg.edge_count()
+        );
+    }
+}
