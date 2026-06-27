@@ -50,12 +50,10 @@ impl SymbolMap {
 /// 1. For each SCIP document, extract `(relative_path, display_name)` from
 ///    definition occurrences.
 /// 2. Build a graph index: `(source_file, label_lowercase) → NodeId`.
-/// 3. Match each SCIP definition to a graph node. We try:
-///    a. Exact `(relative_path, display_name)` match.
-///    b. If the display name has a method-like descriptor, try matching just
-///       the last descriptor against node labels in the same file.
-///    c. If no file match, try a global unique-label match (fallback for
-///       cross-file symbols the SCIP indexer resolved).
+/// 3. Match each SCIP definition to a graph node. We try several strategies
+///    in order: exact path+name match, then last-descriptor match, then
+///    global unique-label fallback (for cross-file symbols the SCIP indexer
+///    resolved).
 pub fn build_symbol_map(kg: &KnowledgeGraph, index: &ScipIndex) -> SymbolMap {
     // Build graph lookup: (source_file_normalized, label_lower) → NodeId.
     // Multiple nodes may share the same label in one file (overloads); we keep
@@ -68,17 +66,14 @@ pub fn build_symbol_map(kg: &KnowledgeGraph, index: &ScipIndex) -> SymbolMap {
             continue;
         }
         let path = normalize_path(&n.source_file);
-        let label = n.label.trim().to_lowercase();
+        let label = normalize_label_for_match(&n.label);
         if label.is_empty() {
             continue;
         }
         graph_index
             .entry((path.clone(), label.clone()))
             .or_insert_with(|| n.id.clone());
-        global_labels
-            .entry(label)
-            .or_default()
-            .push(n.id.clone());
+        global_labels.entry(label).or_default().push(n.id.clone());
     }
 
     let mut by_symbol = HashMap::new();
@@ -94,7 +89,7 @@ pub fn build_symbol_map(kg: &KnowledgeGraph, index: &ScipIndex) -> SymbolMap {
             if display_name.is_empty() {
                 continue;
             }
-            let label_lower = display_name.to_lowercase();
+            let label_lower = normalize_label_for_match(&display_name);
 
             // Strategy (a): exact (path, label) match.
             if let Some(node_id) = graph_index.get(&(doc_path.clone(), label_lower.clone())) {
@@ -157,6 +152,29 @@ fn path_basename(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// Normalize a label for matching between Synaptic and SCIP.
+///
+/// Synaptic labels often include `()` suffix (e.g. `login()`), while SCIP
+/// display names may or may not. This strips `()`, `().`, `(param)` suffixes
+/// and lowercases for case-insensitive comparison.
+fn normalize_label_for_match(label: &str) -> String {
+    let l = label.trim();
+    // Strip trailing `()` or `(anything)` — function call indicators.
+    let l = if l.ends_with(')') {
+        // Find the opening paren and take everything before it.
+        if let Some(pos) = l.rfind('(') {
+            &l[..pos]
+        } else {
+            l
+        }
+    } else {
+        l
+    };
+    // Strip trailing `.` (SCIP method suffix marker).
+    let l = l.trim_end_matches('.');
+    l.to_lowercase()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,10 +229,7 @@ mod tests {
         let map = build_symbol_map(&kg, &index);
         assert_eq!(map.matched_count(), 1);
         assert_eq!(map.unmatched_count(), 0);
-        assert_eq!(
-            map.get("python src/auth login"),
-            Some(&NodeId("f1".into()))
-        );
+        assert_eq!(map.get("python src/auth login"), Some(&NodeId("f1".into())));
     }
 
     #[test]
@@ -259,10 +274,7 @@ mod tests {
     fn empty_display_name_skipped() {
         let kg = make_graph(vec![make_node("f1", "login", "src/auth.py")]);
         let index = ScipIndex {
-            documents: vec![make_doc(
-                "src/auth.py",
-                &[("python src/auth empty", "")],
-            )],
+            documents: vec![make_doc("src/auth.py", &[("python src/auth empty", "")])],
         };
         let map = build_symbol_map(&kg, &index);
         assert_eq!(map.matched_count(), 0);
@@ -277,5 +289,28 @@ mod tests {
     #[test]
     fn normalize_path_converts_backslashes() {
         assert_eq!(normalize_path("src\\main.py"), "src/main.py");
+    }
+
+    #[test]
+    fn normalize_label_strips_parens() {
+        assert_eq!(normalize_label_for_match("login()"), "login");
+        assert_eq!(normalize_label_for_match("validate()"), "validate");
+        assert_eq!(normalize_label_for_match("helper()"), "helper");
+    }
+
+    #[test]
+    fn normalize_label_strips_scip_suffix_markers() {
+        assert_eq!(normalize_label_for_match("login."), "login");
+        assert_eq!(normalize_label_for_match("login"), "login");
+    }
+
+    #[test]
+    fn normalize_label_strips_params() {
+        assert_eq!(normalize_label_for_match("foo(x, y)"), "foo");
+    }
+
+    #[test]
+    fn normalize_label_lowercases() {
+        assert_eq!(normalize_label_for_match("Login()"), "login");
     }
 }

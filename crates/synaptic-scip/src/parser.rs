@@ -123,7 +123,16 @@ fn convert_document(raw: &Document) -> ScipDocument {
 }
 
 fn convert_symbol_info(s: &SymbolInformation) -> ScipSymbolInfo {
-    let display_name = s.display_name.clone();
+    // Many indexers (notably scip-python v0.6.x) leave `display_name` empty.
+    // When that happens, extract the name from the SCIP symbol string itself.
+    // The symbol format is space-separated descriptors; the last descriptor
+    // before any parameters is the symbol name. Suffix markers: `.` = method,
+    // `:` = namespace, `#` = type, `()` = parameterless method, `(name)` = parameter.
+    let display_name = if !s.display_name.is_empty() {
+        s.display_name.clone()
+    } else {
+        extract_display_name_from_symbol(&s.symbol)
+    };
 
     let relationships = s
         .relationships
@@ -141,6 +150,57 @@ fn convert_symbol_info(s: &SymbolInformation) -> ScipSymbolInfo {
         display_name,
         relationships,
     }
+}
+
+/// Extract a human-readable name from a SCIP symbol string.
+///
+/// SCIP symbols are opaque identifiers formatted as space-separated
+/// descriptors. The name is in the last descriptor, before any suffix marker.
+///
+/// Examples:
+///   `scip-python python fixture abc auth/login().` → `login`
+///   `scip-python python fixture abc utils/helper().` → `helper`
+///   `scip-python python fixture abc auth/validate().` → `validate`
+///   `scip-python python fixture abc auth/login().(user)` → `user` (param — skip)
+fn extract_display_name_from_symbol(symbol: &str) -> String {
+    let parts: Vec<&str> = symbol.split_whitespace().collect();
+
+    // Walk backwards to find the first "definition-like" descriptor.
+    for part in parts.iter().rev() {
+        // Skip standalone parameter descriptors: `(name)`.
+        if part.starts_with('(') && part.ends_with(')') {
+            continue;
+        }
+
+        // For descriptors like `auth/login().(user)` — the parameter is
+        // attached to the method. Extract the method name before the first `(`.
+        if let Some(paren_pos) = part.find('(') {
+            let before_paren = &part[..paren_pos];
+            // Strip suffix markers and extract path component.
+            let name = before_paren
+                .trim_end_matches('.')
+                .trim_end_matches(':')
+                .trim_end_matches('#');
+            let name = name.rsplit('/').next().unwrap_or(name);
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+
+        // No parens — strip suffix markers from the whole token.
+        let name = part
+            .trim_end_matches('.')
+            .trim_end_matches(':')
+            .trim_end_matches('#')
+            .trim_end_matches("()");
+        let name = name.rsplit('/').next().unwrap_or(name);
+
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+
+    String::new()
 }
 
 fn convert_occurrence(o: &Occurrence) -> ScipOccurrence {
@@ -294,5 +354,44 @@ mod tests {
         assert_eq!(info.relationships.len(), 1);
         assert_eq!(info.relationships[0].symbol, "py utils helper");
         assert!(info.relationships[0].is_reference);
+    }
+
+    #[test]
+    fn extract_display_name_from_scip_symbol_string() {
+        assert_eq!(
+            extract_display_name_from_symbol("scip-python python fixture abc auth/login()."),
+            "login"
+        );
+        assert_eq!(
+            extract_display_name_from_symbol("scip-python python fixture abc utils/helper()."),
+            "helper"
+        );
+    }
+
+    #[test]
+    fn extract_display_name_skips_parameters() {
+        // Parameter descriptors like `(user)` should be skipped, returning
+        // the parent function name instead.
+        let name =
+            extract_display_name_from_symbol("scip-python python fixture abc auth/login().(user)");
+        // The param `(user)` is skipped, then `login().` is found → `login`.
+        assert_eq!(name, "login");
+    }
+
+    #[test]
+    fn extract_display_name_from_empty_string() {
+        assert_eq!(extract_display_name_from_symbol(""), "");
+    }
+
+    #[test]
+    fn convert_symbol_info_falls_back_to_symbol_extraction() {
+        // When display_name is empty, it should be extracted from the symbol string.
+        let sym = SymbolInformation {
+            symbol: "scip-python python fixture abc auth/login().".into(),
+            display_name: "".into(), // empty — should trigger fallback
+            ..Default::default()
+        };
+        let info = convert_symbol_info(&sym);
+        assert_eq!(info.display_name, "login");
     }
 }

@@ -24,8 +24,10 @@ pub use enrich::{enrich_from_index, enrich_graph};
 pub use error::{ScipEnrichmentResult, ScipError};
 pub use indexer::{run_indexers, IndexerConfig, IndexerSpec};
 pub use mapping::{build_symbol_map, SymbolMap};
-pub use parser::{parse_scip_bytes, parse_scip_file, ScipDocument, ScipIndex, ScipOccurrence,
-    ScipRange, ScipRelation, ScipSymbolInfo, ScipSymbolRole};
+pub use parser::{
+    parse_scip_bytes, parse_scip_file, ScipDocument, ScipIndex, ScipOccurrence, ScipRange,
+    ScipRelation, ScipSymbolInfo, ScipSymbolRole,
+};
 
 use serde::{Deserialize, Serialize};
 

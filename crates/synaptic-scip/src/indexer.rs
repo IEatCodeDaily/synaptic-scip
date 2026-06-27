@@ -124,11 +124,7 @@ pub fn select_indexers(root: &Path) -> Vec<&'static IndexerSpec> {
     let exts = detect_extensions(root);
     KNOWN_INDEXERS
         .iter()
-        .filter(|spec| {
-            spec.extensions
-                .iter()
-                .any(|ext| exts.contains(*ext))
-        })
+        .filter(|spec| spec.extensions.iter().any(|ext| exts.contains(*ext)))
         .collect()
 }
 
@@ -180,9 +176,7 @@ pub fn run_indexers(config: &IndexerConfig) -> Result<Vec<ScipIndex>, ScipError>
             continue;
         }
 
-        let output_file = config
-            .output_dir
-            .join(format!("{}.scip", spec.binary));
+        let output_file = config.output_dir.join(format!("{}.scip", spec.binary));
 
         match run_single_indexer(spec, &config.root, &output_file) {
             Ok(()) => {
@@ -207,7 +201,10 @@ pub fn run_indexers(config: &IndexerConfig) -> Result<Vec<ScipIndex>, ScipError>
     // Also read any pre-existing .scip files that weren't regenerated.
     let existing = read_existing_indexes(&config.output_dir)?;
     for idx in existing {
-        if !indexes.iter().any(|i| i.documents.len() == idx.documents.len()) {
+        if !indexes
+            .iter()
+            .any(|i| i.documents.len() == idx.documents.len())
+        {
             indexes.push(idx);
         }
     }
@@ -237,13 +234,9 @@ fn read_existing_indexes(dir: &Path) -> Result<Vec<ScipIndex>, ScipError> {
 }
 
 /// Run a single SCIP indexer.
-fn run_single_indexer(
-    spec: &IndexerSpec,
-    root: &Path,
-    output: &Path,
-) -> Result<(), ScipError> {
-    let binary_path = which(spec.binary)
-        .ok_or_else(|| ScipError::IndexerNotFound(spec.binary.to_string()))?;
+fn run_single_indexer(spec: &IndexerSpec, root: &Path, output: &Path) -> Result<(), ScipError> {
+    let binary_path =
+        which(spec.binary).ok_or_else(|| ScipError::IndexerNotFound(spec.binary.to_string()))?;
 
     let output_str = output.to_string_lossy().into_owned();
     let root_str = root.to_string_lossy().into_owned();
@@ -256,7 +249,13 @@ fn run_single_indexer(
 
     match spec.binary {
         "scip-python" => {
-            cmd.args(["index", "--project-root", &root_str, "--output", &output_str]);
+            cmd.args([
+                "index",
+                "--project-root",
+                &root_str,
+                "--output",
+                &output_str,
+            ]);
         }
         "scip-typescript" => {
             cmd.args(["--project-root", &root_str, "--output", &output_str]);

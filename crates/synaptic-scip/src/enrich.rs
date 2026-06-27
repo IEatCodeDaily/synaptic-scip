@@ -91,11 +91,7 @@ pub fn enrich_from_index(
                 }
 
                 // Check if a `calls` edge already exists.
-                let calls_key = (
-                    caller_id.clone(),
-                    target_id.clone(),
-                    "calls".to_string(),
-                );
+                let calls_key = (caller_id.clone(), target_id.clone(), "calls".to_string());
                 let resolved_key = (
                     caller_id.clone(),
                     target_id.clone(),
@@ -121,10 +117,53 @@ pub fn enrich_from_index(
         }
     }
 
-    // Phase 2: Walk SCIP relationships explicitly (implementation, type-definition).
-    // These are on SymbolInformation, not Occurrence. We process them from the
-    // raw index since our parsed type doesn't carry relationships inline.
-    // (Handled by enrich_graph which has access to raw relationships.)
+    // Phase 2: Walk SCIP relationships (implementation, type-definition).
+    // These live on SymbolInformation, not Occurrence. For each symbol that
+    // has relationships and maps to a graph node, emit `implements` or
+    // `type_of` edges to the related symbols.
+    for doc in &index.documents {
+        for sym in &doc.symbols {
+            let Some(source_id) = symbol_map.get(&sym.symbol) else {
+                continue;
+            };
+
+            for rel in &sym.relationships {
+                let Some(target_id) = symbol_map.get(&rel.symbol) else {
+                    continue;
+                };
+
+                if source_id == target_id {
+                    continue;
+                }
+
+                let (relation, context) = if rel.is_implementation {
+                    ("implements", "SCIP: implementation")
+                } else if rel.is_type_definition {
+                    ("type_of", "SCIP: type definition")
+                } else if rel.is_reference {
+                    // Skip references here — they're handled by Phase 1 occurrences.
+                    continue;
+                } else {
+                    continue;
+                };
+
+                let key = (source_id.clone(), target_id.clone(), relation.to_string());
+                if existing_edges.contains(&key) {
+                    continue;
+                }
+
+                let edge = make_resolved_edge(
+                    source_id.clone(),
+                    target_id.clone(),
+                    relation,
+                    context,
+                    &doc.relative_path,
+                );
+                new_edges.push(edge);
+                existing_edges.insert(key);
+            }
+        }
+    }
 
     // Phase 3: Upgrade existing `calls` edges that SCIP confirms.
     // We need to rebuild the graph to upgrade edges, since petgraph edges are
@@ -158,10 +197,7 @@ pub fn enrich_from_index(
         let opts = BuildOptions::default();
         // Preserve directed flag.
         let directed = kg.directed;
-        let opts = BuildOptions {
-            directed,
-            ..opts
-        };
+        let opts = BuildOptions { directed, ..opts };
         edges_vec.extend(new_edges);
         *kg = build_from_parts(nodes_vec, edges_vec, vec![], &opts);
     }
@@ -257,9 +293,7 @@ impl SymbolMap {
 mod tests {
     use super::*;
     use crate::mapping::build_symbol_map;
-    use crate::parser::{
-        ScipDocument, ScipOccurrence, ScipRange, ScipSymbolInfo, ScipSymbolRole,
-    };
+    use crate::parser::{ScipDocument, ScipOccurrence, ScipRange, ScipSymbolInfo, ScipSymbolRole};
     use synaptic_core::{FileType, Node};
     use synaptic_graph::{build_from_parts, BuildOptions};
 
@@ -339,8 +373,18 @@ mod tests {
         // Graph: auth.login (node f1) calls utils.helper (node f2).
         // No existing edge between them.
         let kg_nodes = vec![
-            make_node("f1", "login", "src/auth.py", synaptic_core::NodeKind::Function),
-            make_node("f2", "helper", "src/utils.py", synaptic_core::NodeKind::Function),
+            make_node(
+                "f1",
+                "login",
+                "src/auth.py",
+                synaptic_core::NodeKind::Function,
+            ),
+            make_node(
+                "f2",
+                "helper",
+                "src/utils.py",
+                synaptic_core::NodeKind::Function,
+            ),
         ];
         let mut kg = make_graph(kg_nodes, vec![]);
 
@@ -352,11 +396,7 @@ mod tests {
                     &[("py auth login", "login")],
                     &[("py utils helper", "helper", 5)],
                 ),
-                make_scip_doc(
-                    "src/utils.py",
-                    &[("py utils helper", "helper")],
-                    &[],
-                ),
+                make_scip_doc("src/utils.py", &[("py utils helper", "helper")], &[]),
             ],
         };
 
@@ -367,15 +407,28 @@ mod tests {
         let has_resolved = kg
             .edges()
             .any(|e| e.relation == "resolved_calls" && e.confidence == Confidence::Extracted);
-        assert!(has_resolved, "resolved_calls edge with EXTRACTED confidence");
+        assert!(
+            has_resolved,
+            "resolved_calls edge with EXTRACTED confidence"
+        );
     }
 
     #[test]
     fn upgrades_inferred_calls_edge_when_scip_confirms() {
         // Graph: f1 calls f2, INFERRED.
         let kg_nodes = vec![
-            make_node("f1", "login", "src/auth.py", synaptic_core::NodeKind::Function),
-            make_node("f2", "helper", "src/utils.py", synaptic_core::NodeKind::Function),
+            make_node(
+                "f1",
+                "login",
+                "src/auth.py",
+                synaptic_core::NodeKind::Function,
+            ),
+            make_node(
+                "f2",
+                "helper",
+                "src/utils.py",
+                synaptic_core::NodeKind::Function,
+            ),
         ];
         let existing_edge = Edge {
             source: NodeId("f1".into()),
@@ -399,11 +452,7 @@ mod tests {
                     &[("py auth login", "login")],
                     &[("py utils helper", "helper", 5)],
                 ),
-                make_scip_doc(
-                    "src/utils.py",
-                    &[("py utils helper", "helper")],
-                    &[],
-                ),
+                make_scip_doc("src/utils.py", &[("py utils helper", "helper")], &[]),
             ],
         };
 
@@ -426,8 +475,18 @@ mod tests {
         // If a `calls` edge already exists (EXTRACTED), SCIP should not add a
         // duplicate `resolved_calls` edge.
         let kg_nodes = vec![
-            make_node("f1", "login", "src/auth.py", synaptic_core::NodeKind::Function),
-            make_node("f2", "helper", "src/utils.py", synaptic_core::NodeKind::Function),
+            make_node(
+                "f1",
+                "login",
+                "src/auth.py",
+                synaptic_core::NodeKind::Function,
+            ),
+            make_node(
+                "f2",
+                "helper",
+                "src/utils.py",
+                synaptic_core::NodeKind::Function,
+            ),
         ];
         let existing_edge = Edge {
             source: NodeId("f1".into()),
@@ -469,9 +528,12 @@ mod tests {
 
     #[test]
     fn enrich_empty_index_is_noop() {
-        let kg_nodes = vec![
-            make_node("f1", "login", "src/auth.py", synaptic_core::NodeKind::Function),
-        ];
+        let kg_nodes = vec![make_node(
+            "f1",
+            "login",
+            "src/auth.py",
+            synaptic_core::NodeKind::Function,
+        )];
         let mut kg = make_graph(kg_nodes, vec![]);
 
         let index = ScipIndex { documents: vec![] };
@@ -483,9 +545,12 @@ mod tests {
 
     #[test]
     fn enrich_skips_self_references() {
-        let kg_nodes = vec![
-            make_node("f1", "recursive", "src/rec.py", synaptic_core::NodeKind::Function),
-        ];
+        let kg_nodes = vec![make_node(
+            "f1",
+            "recursive",
+            "src/rec.py",
+            synaptic_core::NodeKind::Function,
+        )];
         let mut kg = make_graph(kg_nodes, vec![]);
 
         let index = ScipIndex {
@@ -513,5 +578,56 @@ mod tests {
         assert_eq!(edge.confidence, Confidence::Extracted);
         assert_eq!(edge.confidence_score, Some(1.0));
         assert!(edge.extra.get("scip_resolved").is_some());
+    }
+
+    #[test]
+    fn relationship_implements_adds_implements_edge() {
+        // Two nodes: an interface and a class that implements it.
+        let kg_nodes = vec![
+            make_node("c1", "Dog", "animals.py", synaptic_core::NodeKind::Class),
+            make_node(
+                "c2",
+                "Animal",
+                "animals.py",
+                synaptic_core::NodeKind::Interface,
+            ),
+        ];
+        let mut kg = make_graph(kg_nodes, vec![]);
+
+        // SCIP document with Dog having an `implements` relationship to Animal.
+        let doc = ScipDocument {
+            relative_path: "animals.py".into(),
+            language: "python".into(),
+            symbols: vec![
+                ScipSymbolInfo {
+                    symbol: "py animals Dog".into(),
+                    display_name: "Dog".into(),
+                    relationships: vec![crate::parser::ScipRelation {
+                        symbol: "py animals Animal".into(),
+                        is_reference: false,
+                        is_implementation: true,
+                        is_type_definition: false,
+                    }],
+                },
+                ScipSymbolInfo {
+                    symbol: "py animals Animal".into(),
+                    display_name: "Animal".into(),
+                    relationships: vec![],
+                },
+            ],
+            occurrences: vec![],
+        };
+
+        let index = ScipIndex {
+            documents: vec![doc],
+        };
+        let result = enrich_graph(&mut kg, &index);
+
+        assert!(result.edges_added > 0, "should add implements edge");
+
+        let has_implements = kg
+            .edges()
+            .any(|e| e.relation == "implements" && e.confidence == Confidence::Extracted);
+        assert!(has_implements, "implements edge with EXTRACTED confidence");
     }
 }
