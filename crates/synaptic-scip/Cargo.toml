@@ -9,7 +9,7 @@ description = "SCIP semantic enrichment for Synaptic — type-resolved edges via
 [dependencies]
 synaptic-core = { workspace = true }
 synaptic-graph = { workspace = true }
-scip = "0.8"
+scip = "0.9"
 protobuf = "3"
 serde = { workspace = true }
 serde_json = { workspace = true }
